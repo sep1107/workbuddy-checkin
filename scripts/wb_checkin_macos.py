@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-WorkBuddy 每日签到自动领取积分脚本 (macOS 版 v3.7)
+WorkBuddy 每日签到自动领取积分脚本 (macOS 版 v3.9)
 ================================================
 v3 完全重写：抛弃辅助功能树方案（Electron 不暴露 DOM），
 改用截屏分析 + CGEvent 鼠标模拟。
@@ -59,6 +59,29 @@ v3.7 修复（2026-09-16）：
     签到卡片（"高校新生攻略/Buddy加油站·N期"），黑色实心「立即领取」按钮
     位于窗口 ratio y≈0.86-0.90，仍在 CARD_SEARCH 范围内，
     find_dark_button (threshold 55) 可直接命中，检测逻辑无需改动。
+v3.8 修复（2026-10-09）：
+  - 【根因修复】WorkBuddy 2.02.x（2026-10-08 更新）账户面板再次重构，
+    "Buddy加油站" 下移至 ratio ≈0.455。旧坐标 0.385 (y≈614) 点中
+    "升级套餐" 黑色 pill → 打开 ¥140/月 套餐支付页，深色按钮检测器把
+    支付页的「同意协议」黑按钮误判为「立即领取」并点击（10-08/10-09
+    两次"弱信号成功"实为误点支付页，10-09 两次安全中止）。
+  - 菜单项不再用硬编码 ratio：改为检测账户面板中纯黑「升级套餐」pill，
+    再在其下方图标列定位第一行（Buddy加油站）动态计算点击位置；
+    检测失败才回退 ratio。
+  - 【防误点闸门】深色「立即领取」按钮必须通过几何校验（cx<=0.15w 且
+    cy>=0.78h，即只在窗口左下卡片区域），位置异常（疑似套餐/支付页）
+    一律安全中止，绝不点击。
+  - 【版本更新弹窗】新增检测：屏幕中央出现亮绿「立即更新」按钮且上方为
+    深色模态背景时，自动点击其左侧「稍后更新」关闭弹窗后再继续流程。
+v3.9 修复（2026-12-12）：
+  - 【根因修复·便签遮挡】Obsidian 置顶便签（layer=1000）常驻盖住签到
+    卡片区，吞掉 CGEvent 点击 + 干扰深色按钮检测，连续 8 天"假成功/
+    导航失败"。新增 move_overlay_notes()：签到前用 AX API 临时移开
+    Sticky Note 便签，main() 的 finally 中 restore_overlay_notes() 复原。
+    AX 权限与既有 CGEvent 同源，实测可用（移出/复原 AXError=0）。
+  - 【闸门坐标校准】5.12.3 真实"立即领取"按钮右移到 cx≈0.185（旧闸门
+    上限 0.15 误拦，12-12 连续两次安全中止）。GATE_MAX_CX_RATIO 0.15→0.28，
+    GATE_MIN_CY_RATIO 0.78→0.84（支付页 cy≈0.76 < 0.84 仍被拦，防误点保留）。
 
 技术方案:
   1. CGWindowListCopyWindowInfo 获取窗口位置（points 坐标系，无需自动化权限）
@@ -129,14 +152,27 @@ SIDEBAR_TOGGLE_RATIO = (0.075, 0.034)
 # 头像 "阿七."（侧边栏展开时的左下角圆形头像）
 AVATAR_RATIO = (0.041, 0.950)
 # "Buddy加油站" 菜单项（头像下拉菜单中第 3 项）
-#   v3.7 (2026-09-16): 5.5.6 菜单重构为「体验版/积分余额/Buddy加油站/主邀约/
-#   成长计划/设置/...」，Buddy加油站 下移至 ratio 0.385（实测 y≈614）。
-#   旧值 0.339 (y≈579) 会点到"积分余额"，打开 设置→套餐与积分 面板
-#   （09-12 ~ 09-16 连续失败的根因）。
+#   v3.8 (2026-10-09): 2.02.x 账户面板重构，Buddy加油站 下移至 ratio ≈0.455
+#   （实测 win_pts y≈345）。旧值 0.385 会点中"升级套餐"黑色 pill，打开
+#   ¥140/月 套餐支付页（10-08/10-09 误点「同意协议」的根因）。
+#   现在仅作为 find_upgrade_pill + find_buddy_row_y 动态定位失败时的回退。
 #   ⚠ 必须用 cg_click_nomove（不预先移动光标）：cg_click 会先把光标移到
 #   目标，光标离开头像锚点 → Electron 下拉菜单立即关闭，点击落到下方
 #   侧边栏项（曾因此误触"定时任务"页）。
-MENU_BUDDY_RATIO = (0.088, 0.385)
+MENU_BUDDY_RATIO = (0.076, 0.455)
+
+# v3.9 修正: 「立即领取」按钮几何闸门。
+#   v3.8 用 (cx<=0.15, cy>=0.78)，但 5.12.3 实测真实按钮已右移到 cx≈0.185
+#   （2026-12-11 人工核验 pt(220,997)/窗口(0,337)1190x743 → 0.185,0.888），
+#   导致 12-12 两次把真实按钮当支付页误拦 → 连续失败。
+#   支付页「同意协议」黑按钮 cx≈0.21, cy≈0.76；真实按钮 cx≈0.185, cy≈0.89。
+#   两者 cx 接近，可靠区分点是 cy：把 cx 放宽到 0.28 容纳真实按钮，
+#   同时把 cy 收紧到 0.84 拦下支付页（cy 0.76 < 0.84）。
+GATE_MAX_CX_RATIO = 0.28
+GATE_MIN_CY_RATIO = 0.84
+
+# v3.8: 版本更新弹窗「稍后更新」相对「立即更新」绿色按钮的 x 偏移（points）
+UPDATE_LATER_DX = -78
 
 # ==================== CGEvent 鼠标模拟 ====================
 
@@ -203,6 +239,155 @@ def cg_click_nomove(x, y):
     if up:
         _apis.CFRelease(up)
     logging.info(f"CGEvent no-move 点击: ({x:.0f}, {y:.0f})")
+
+
+# ==================== 置顶遮挡窗口处理（v3.9） ====================
+# Obsidian「Simple Sticky Note」便签以 layer=1000 常驻置顶（历史位置
+# 约 (-13,832) 304x261），恰好盖住 WorkBuddy 左下角签到卡片区。它既干扰
+# 深色按钮检测（便签深色文字被误判），又吞掉发往该区域的 CGEvent 点击，
+# 是连续 8 天"假成功 / 导航失败"的根因。
+# 方案：签到前用 AX API 把这类便签临时移出屏幕，流程结束后（含异常）复原。
+# 可行性：本脚本一直在用 CGEvent 模拟点击且有效 ⇒ 辅助功能权限已授予 ⇒
+#         AX API 同样可用（2026-12-12 实测 AXError=0，移出/复原均成功）。
+
+_ax_apis = None
+_ax_cf = None
+_MOVED_NOTES = []  # [(ax_element, (x, y)), ...] 被移开的便签及原位置
+
+
+def _load_ax():
+    """加载 ApplicationServices / CoreFoundation 并配置 AX 函数签名。"""
+    global _ax_apis, _ax_cf
+    if _ax_apis is not None:
+        return True
+    try:
+        _ax_apis = ctypes.cdll.LoadLibrary(
+            '/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices'
+        )
+        _ax_cf = ctypes.cdll.LoadLibrary(
+            '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'
+        )
+        A = _ax_apis
+        C = _ax_cf
+        A.AXUIElementCreateApplication.restype = ctypes.c_void_p
+        A.AXUIElementCreateApplication.argtypes = [ctypes.c_int32]
+        A.AXUIElementCopyAttributeValue.restype = ctypes.c_int32
+        A.AXUIElementCopyAttributeValue.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+        ]
+        A.AXUIElementSetAttributeValue.restype = ctypes.c_int32
+        A.AXUIElementSetAttributeValue.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+        ]
+        A.AXValueCreate.restype = ctypes.c_void_p
+        A.AXValueCreate.argtypes = [ctypes.c_int32, ctypes.c_void_p]
+        A.AXValueGetValue.restype = ctypes.c_bool
+        A.AXValueGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p]
+        C.CFStringCreateWithCString.restype = ctypes.c_void_p
+        C.CFStringCreateWithCString.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32
+        ]
+        C.CFArrayGetCount.restype = ctypes.c_long
+        C.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+        C.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+        C.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+        C.CFStringGetCString.restype = ctypes.c_bool
+        C.CFStringGetCString.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_int32
+        ]
+        return True
+    except Exception as e:
+        logging.warning(f"AX API 加载失败（跳过便签处理）: {e}")
+        return False
+
+
+def _ax_cfstr(s):
+    return _ax_cf.CFStringCreateWithCString(None, s.encode('utf-8'), 0)
+
+
+def _ax_attr(el, attr_cfstr):
+    v = ctypes.c_void_p()
+    if _ax_apis.AXUIElementCopyAttributeValue(el, attr_cfstr, ctypes.byref(v)) != 0:
+        return None
+    return v.value
+
+
+def _ax_get_position(el):
+    v = ctypes.c_void_p()
+    if _ax_apis.AXUIElementCopyAttributeValue(el, _ax_cfstr('AXPosition'), ctypes.byref(v)) != 0:
+        return None
+    pt = CGPoint()
+    # kAXValueCGPointType = 1
+    if _ax_apis.AXValueGetValue(v, 1, ctypes.byref(pt)):
+        return (pt.x, pt.y)
+    return None
+
+
+def _ax_get_title(el):
+    v = ctypes.c_void_p()
+    if _ax_apis.AXUIElementCopyAttributeValue(el, _ax_cfstr('AXTitle'), ctypes.byref(v)) != 0:
+        return ''
+    buf = ctypes.create_string_buffer(512)
+    if _ax_cf.CFStringGetCString(v, buf, 512, 0x08000100):
+        return buf.value.decode('utf-8', 'ignore')
+    return ''
+
+
+def _ax_set_position(el, x, y):
+    pt = CGPoint(float(x), float(y))
+    val = _ax_apis.AXValueCreate(1, ctypes.byref(pt))  # kAXValueCGPointType = 1
+    return _ax_apis.AXUIElementSetAttributeValue(el, _ax_cfstr('AXPosition'), val)
+
+
+def move_overlay_notes():
+    """签到前临时移开 Obsidian 置顶便签（Sticky Note），记录原位置。
+    只处理标题含 'Sticky' 的便签窗口，不误伤 Obsidian 主窗口。
+    失败不影响后续签到流程（只记 warning）。返回移开数量。"""
+    global _MOVED_NOTES
+    _MOVED_NOTES = []
+    if not _load_ax():
+        return 0
+    try:
+        r = subprocess.run(
+            ['pgrep', '-x', 'Obsidian'], capture_output=True, text=True, timeout=5
+        )
+        if r.returncode != 0:
+            return 0
+        moved = 0
+        for pid in [int(p) for p in r.stdout.split()]:
+            app = _ax_apis.AXUIElementCreateApplication(ctypes.c_int32(pid))
+            windows = _ax_attr(app, _ax_cfstr('AXWindows'))
+            if not windows:
+                continue
+            n = _ax_cf.CFArrayGetCount(ctypes.c_void_p(windows))
+            for i in range(n):
+                el = _ax_cf.CFArrayGetValueAtIndex(ctypes.c_void_p(windows), i)
+                title = _ax_get_title(el)
+                if 'Sticky' not in title:
+                    continue
+                pos = _ax_get_position(el)
+                if pos and _ax_set_position(el, 2400, 60) == 0:
+                    _MOVED_NOTES.append((el, pos))
+                    moved += 1
+                    logging.info(
+                        f"临时移开置顶便签 '{title}'，原位置 ({pos[0]:.0f},{pos[1]:.0f})"
+                    )
+        return moved
+    except Exception as e:
+        logging.warning(f"移开置顶便签失败（不影响签到流程）: {e}")
+        return 0
+
+
+def restore_overlay_notes():
+    """流程结束后（含异常）把移开的便签复原到原位。"""
+    global _MOVED_NOTES
+    for el, pos in _MOVED_NOTES:
+        try:
+            _ax_set_position(el, pos[0], pos[1])
+            logging.info(f"已复原置顶便签到 ({pos[0]:.0f},{pos[1]:.0f})")
+        except Exception as e:
+            logging.warning(f"复原便签失败: {e}")
+    _MOVED_NOTES = []
 
 
 # ==================== AppleScript 辅助 ====================
@@ -932,6 +1117,210 @@ def is_sidebar_open(win_img):
     return total > 0 and green_hits / total > 0.08
 
 
+def find_upgrade_pill(win_img, scale=2.0):
+    """v3.8: 在账户面板中定位纯黑「升级套餐」pill。
+    实测特征（2.02.x）：灰(102)面板上 x≈36-115pts, y≈267-295pts 的纯黑
+    (10,10,10) 圆角实心块。返回 (left, top, right, bottom) 窗口截图像素
+    坐标，或 None。"""
+    w, h = win_img.size
+    right = min(int(200 * scale), w)
+    top = int(80 * scale)
+    bottom = min(int(600 * scale), h)
+    region = win_img.crop((0, top, right, bottom)).convert('L')
+    rw, rh = region.size
+    px = region.load()
+
+    mask = [bytearray(rh) for _ in range(rw)]
+    for y in range(rh):
+        for x in range(rw):
+            if px[x, y] < 30:
+                mask[x][y] = 1
+
+    visited = [bytearray(rh) for _ in range(rw)]
+    best = None
+    for y in range(rh):
+        for x in range(rw):
+            if not mask[x][y] or visited[x][y]:
+                continue
+            queue = deque([(x, y)])
+            visited[x][y] = 1
+            count = 0
+            min_x, max_x = x, x
+            min_y, max_y = y, y
+            while queue:
+                cx, cy = queue.popleft()
+                count += 1
+                if cx < min_x: min_x = cx
+                if cx > max_x: max_x = cx
+                if cy < min_y: min_y = cy
+                if cy > max_y: max_y = cy
+                for dx, dy in ((-1,0),(1,0),(0,-1),(0,1)):
+                    nx, ny = cx + dx, cy + dy
+                    if 0 <= nx < rw and 0 <= ny < rh:
+                        if mask[nx][ny] and not visited[nx][ny]:
+                            visited[nx][ny] = 1
+                            queue.append((nx, ny))
+            bw = max_x - min_x + 1
+            bh = max_y - min_y + 1
+            if bw < 60 or bh < 20:
+                continue
+            aspect = bw / bh
+            density = count / (bw * bh)
+            # pill: 实心黑色圆角矩形，宽远大于高
+            if not (1.5 <= aspect <= 6 and density >= 0.6):
+                continue
+            if not (60 <= bw <= 400 and 20 <= bh <= 120):
+                continue
+            # 取最宽者（pill 比文字笔画连通域宽得多）
+            if best is None or bw > best[2] - best[0]:
+                best = (min_x, top + min_y, max_x, top + max_y)
+    return best
+
+
+def find_buddy_row_y(win_img, pill_bbox, scale=2.0):
+    """v3.8: 在「升级套餐」pill 下方的图标列中定位第一个菜单行
+    （Buddy加油站）的行中心 y。图标为黑色线稿（灰度<70），位于面板
+    x≈30-60pts 列。返回窗口截图像素 y，或 None。"""
+    if not pill_bbox:
+        return None
+    w, h = win_img.size
+    x0 = int(25 * scale)
+    x1 = min(int(65 * scale), w)
+    y_start = pill_bbox[3] + int(4 * scale)
+    y_end = min(y_start + int(120 * scale), h)
+    gray = win_img.convert('L')
+    px = gray.load()
+
+    band_h = max(2, int(2 * scale))
+    threshold = max(4, int(3 * scale))  # 每条带至少这么多深色像素才算图标笔画
+    bands = []
+    y = y_start
+    while y < y_end:
+        cnt = 0
+        for yy in range(y, min(y + band_h, y_end)):
+            for xx in range(x0, x1):
+                if px[xx, yy] < 70:
+                    cnt += 1
+        if cnt >= threshold:
+            bands.append(y)
+        y += band_h
+    if not bands:
+        return None
+    # 第一个连续带组 = Buddy加油站 图标
+    group = [bands[0]]
+    for b in bands[1:]:
+        if b - group[-1] <= band_h * 2:
+            group.append(b)
+        else:
+            break
+    if len(group) < 2:  # 图标至少覆盖 2 条带（~4px）
+        return None
+    return (group[0] + group[-1] + band_h) // 2
+
+
+def find_update_modal(img, scale=2.0):
+    """v3.8: 检测「版本更新提示」模态弹窗。
+    特征：亮绿 (≈102,187,110) 实心「立即更新」按钮 + 按钮上方为深色(≈41)
+    模态背景。返回绿色按钮中心 (x, y) 屏幕 points 坐标，或 None。
+    注意弹窗内还有绿色开关、「最新」徽章等绿色元素，必须用连通域聚类
+    分开后按尺寸筛选（实心按钮宽 >=80px，开关/徽章更小）。"""
+    w, h = img.size
+    left, right = int(w * 0.25), int(w * 0.95)
+    top, bottom = int(h * 0.15), int(h * 0.90)
+    region = img.crop((left, top, right, bottom)).convert('RGB')
+    rw, rh = region.size
+    px = region.load()
+
+    # 采样绿色像素并做连通域聚类（采样步长 3，邻接半径 2 个采样格）
+    step = 3
+    gw, gh = rw // step + 1, rh // step + 1
+    mask = set()
+    for gy in range(gh):
+        for gx in range(gw):
+            x, y = gx * step, gy * step
+            if x >= rw or y >= rh:
+                continue
+            r, g, b = px[x, y]
+            if g > 150 and g - r > 40 and g - b > 30 and r < 170:
+                mask.add((gx, gy))
+    if len(mask) < 20:
+        return None
+
+    clusters = []
+    while mask:
+        seed = mask.pop()
+        queue = deque([seed])
+        comp = [seed]
+        while queue:
+            cx0, cy0 = queue.popleft()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nb = (cx0 + dx, cy0 + dy)
+                    if nb in mask:
+                        mask.discard(nb)
+                        queue.append(nb)
+                        comp.append(nb)
+        clusters.append(comp)
+
+    best = None
+    for comp in clusters:
+        if len(comp) < 20:
+            continue
+        xs = [p[0] * step for p in comp]
+        ys = [p[1] * step for p in comp]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        bw = max_x - min_x + step
+        bh = max_y - min_y + step
+        # 实心按钮尺寸：约 150x70px；开关/徽章 < 80px 宽
+        if not (80 <= bw <= 600 and 25 <= bh <= 200):
+            continue
+        aspect = bw / bh
+        if not (1.2 <= aspect <= 6):
+            continue
+        # 实心度：采样点应填满大部分 bbox
+        density = len(comp) / ((bw // step + 1) * (bh // step + 1))
+        if density < 0.5:
+            continue
+        cx = (min_x + max_x) // 2
+        cy = (min_y + max_y) // 2
+        # 模态确认：按钮左侧同一按钮栏应为深色（「稍后更新」「忽略此版本」
+        # 深灰按钮 + 深色模态背景）。不能查按钮上方——那里有内容淡出渐变
+        # (195→66)，不是纯深色。普通浅色页面上的绿色按钮左侧为浅色，可排除。
+        dark = 0
+        total = 0
+        for yy in range(max(0, cy - 15), min(rh, cy + 15), 4):
+            for xx in range(max(0, min_x - 350), max(0, min_x - 40), 4):
+                r, g, b = px[xx, yy]
+                total += 1
+                if (r + g + b) / 3 < 120:
+                    dark += 1
+        if total == 0 or dark / total < 0.6:
+            continue
+        if best is None or bw > best[0]:
+            best = (bw, cx, cy)
+    if not best:
+        return None
+    _, cx, cy = best
+    return ((left + cx) / scale, (top + cy) / scale)
+
+
+def dismiss_update_modal(scale, debug=False, dry_run=False):
+    """v3.8: 若屏幕上有版本更新模态，点击「稍后更新」关闭。返回是否关闭。"""
+    img = screenshot()
+    pos = find_update_modal(img, scale)
+    if not pos:
+        return False
+    gx, gy = pos
+    logging.info(f"检测到版本更新弹窗（绿色按钮 at {gx:.0f},{gy:.0f}），点击'稍后更新'关闭")
+    if debug:
+        save_debug(img, "02b_update_modal.png", debug)
+    if not dry_run:
+        cg_click(gx + UPDATE_LATER_DX, gy)
+        time.sleep(1.5)
+    return True
+
+
 def run_checkin(debug=False, dry_run=False):
     """执行签到流程。
 
@@ -946,15 +1335,20 @@ def run_checkin(debug=False, dry_run=False):
       False = 未能在界面上验证到签到结果（此前版本会盲报 True）。
     """
     logging.info("=" * 50)
-    logging.info("WorkBuddy 每日签到开始 (v3.7 — 5.5.6 菜单坐标校准)")
+    logging.info("WorkBuddy 每日签到开始 (v3.9 — 便签遮挡自处理 + 闸门坐标校准)")
 
     if debug:
         os.makedirs(DEBUG_DIR, exist_ok=True)
         logging.info("调试模式: 截图保存到 " + DEBUG_DIR)
 
-    # 1. 确保运行并激活
+    # 0. v3.9: 确保运行并激活后，临时移开 Obsidian 置顶便签。
+    #    便签 layer=1000 常驻置顶、盖住签到卡片区，会吞掉 CGEvent 点击并
+    #    干扰深色按钮检测，是连续多日"假成功/失败"的根因。
+    #    复原在 main() 的 finally 中统一执行（覆盖所有 return / 异常路径）。
     ensure_running()
     activate_app()
+    move_overlay_notes()
+    time.sleep(0.5)
 
     # 2. 获取窗口位置（points）
     rect = get_window_rect()
@@ -966,6 +1360,9 @@ def run_checkin(debug=False, dry_run=False):
 
     # 3. 检测缩放因子
     scale = detect_scale()
+
+    # 3.5 v3.8: 若存在「版本更新提示」模态（遮挡 UI），先点"稍后更新"关闭
+    dismiss_update_modal(scale, debug=debug, dry_run=dry_run)
 
     # 4. 截屏（点击前）
     before_img = screenshot()
@@ -1000,8 +1397,31 @@ def run_checkin(debug=False, dry_run=False):
         cg_click(avatar_x, avatar_y)
         time.sleep(2.0)
 
+    # v3.8: 动态定位「Buddy加油站」——账户面板打开后截屏，先找纯黑
+    #    「升级套餐」pill，再在其下方图标列定位第一个菜单行。
+    #    硬编码 ratio 在 5.5.6→2.02 两次 UI 重构中两度点错菜单项
+    #    （09-12 点中"积分余额"、10-08 点中"升级套餐"进支付页）。
     menu_x = win_x + win_w * MENU_BUDDY_RATIO[0]
     menu_y = win_y + win_h * MENU_BUDDY_RATIO[1]
+    if not dry_run:
+        menu_img = crop_window(screenshot(), rect, scale)
+        save_debug(menu_img, "02c_menu_open.png", debug)
+        pill = find_upgrade_pill(menu_img, scale)
+        if pill:
+            row_y = find_buddy_row_y(menu_img, pill, scale)
+            if row_y:
+                menu_y = win_y + row_y / scale
+                # 点击文字区域（图标右侧），x 用面板中部
+                menu_x = win_x + 90
+                logging.info(
+                    f"动态定位: 升级套餐 pill y={pill[1]}-{pill[3]}px, "
+                    f"Buddy加油站 行中心 -> ({menu_x:.0f}, {menu_y:.0f})"
+                )
+            else:
+                logging.warning("pill 下方未定位到菜单行，回退 ratio 坐标")
+        else:
+            logging.warning("未找到'升级套餐' pill，回退 ratio 坐标")
+
     logging.info(f"no-move 点击 Buddy加油站 ({menu_x:.0f}, {menu_y:.0f})")
     if not dry_run:
         cg_click_nomove(menu_x, menu_y)
@@ -1013,11 +1433,38 @@ def run_checkin(debug=False, dry_run=False):
     after_win = crop_window(after_nav, rect, scale)
     save_debug(after_win, "03_after_nav_window.png", debug)
 
+    # 8.5 v3.8: 导航后再次确认没有更新弹窗遮挡（弹窗可能随时出现）
+    if find_update_modal(after_nav, scale):
+        logging.info("导航后检测到版本更新弹窗，关闭后重新截屏")
+        if not dry_run:
+            dismiss_update_modal(scale, debug=debug, dry_run=dry_run)
+            after_nav = screenshot()
+            save_debug(after_nav, "03_after_nav2.png", debug)
+            after_win = crop_window(after_nav, rect, scale)
+
     # 9. v3.6 判定权威：**先找深色「立即领取」按钮**。
     #    只要它存在 → 一定是未签到（按钮尚未变灰）→ 必须点击。
     #    绝不能被 find_claimed_button 的误报掩盖（09-11 教训：卡片常驻的
     #    白底描边「认证领积分」按钮曾被误判成"今日已领"，导致从不点击）。
     dark_btn = find_dark_button(after_win)
+
+    # v3.8 防误点闸门：深色按钮必须位于窗口左下签到卡片区域。
+    # 10-08/10-09 教训：点错菜单项进入套餐支付页后，支付页的「同意协议」
+    # 黑按钮 (cx≈0.21w, cy≈0.76h) 被当成「立即领取」点击。真实卡片按钮
+    # 在 (cx≈0.06w, cy≈0.88h)。位置异常一律安全中止，绝不点击。
+    if dark_btn:
+        l, t, r, b = dark_btn
+        ww, hh = after_win.size
+        btn_cx_ratio = ((l + r) / 2) / ww
+        btn_cy_ratio = ((t + b) / 2) / hh
+        if (btn_cx_ratio > GATE_MAX_CX_RATIO or
+                btn_cy_ratio < GATE_MIN_CY_RATIO):
+            logging.error(
+                f"深色按钮位置异常 (cx={btn_cx_ratio:.2f}w, cy={btn_cy_ratio:.2f}h)，"
+                f"疑似未进入签到页（可能打开了套餐/支付页）；安全中止，不点击"
+            )
+            logging.error("请用 --debug 排查: bash /Users/sep/.workbuddy/scripts/wb_checkin.sh --debug")
+            return False
 
     # 仅当深色按钮不存在时，才考虑"今日已领"状态
     if dark_btn is None:
@@ -1115,6 +1562,10 @@ def main():
     except Exception as e:
         logging.error(f"异常: {e}", exc_info=True)
         sys.exit(1)
+    finally:
+        # v3.9: 无论成功/失败/异常，都要把临时移开的便签复原，
+        #       保证用户桌面状态与运行前完全一致。
+        restore_overlay_notes()
 
 
 if __name__ == '__main__':
