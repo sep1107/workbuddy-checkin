@@ -1,28 +1,23 @@
-# WorkBuddy 每日签到脚本 (跨平台)
+# WorkBuddy 每日签到脚本（跨平台）
 
-自动完成 WorkBuddy 客户端每日签到领积分，支持 macOS 和 Windows。
+支持 macOS 和 Windows 桌面客户端。统一入口 `scripts/wb_checkin.py` 按操作系统选择实现。Windows 用户可直接看 [Windows 便携包](windows/README.md)。
 
-## 工作原理
+## macOS 快速开始
 
-WorkBuddy 是 Electron 应用，不同操作系统下 UI 自动化方案不同：
-
-- **macOS**：Electron 不暴露辅助功能树给 System Events，因此采用**截屏分析 + CGEvent 鼠标模拟**——用 `screencapture` 截图，Pillow 图像分析定位"Buddy加油站"深色卡片，通过 CoreGraphics C API 模拟点击，再用截图对比验证签到结果。
-- **Windows**：见下方 Windows 新版安装流程。
-
-### 4. 运行
+1. 确认 WorkBuddy 已登录，桌面已解锁。使用安装了 Pillow 的 Python 3。若缺少依赖，在所用 Python 环境中运行 `python3 -m pip install Pillow`。
+2. 按下表检查执行程序的权限。脚本会操作桌面，运行时避免其他任务抢占鼠标。
+3. 在仓库根目录准备日志目录，按需要选择试运行或正式领取。
 
 ```bash
-# 统一入口（自动选择平台）
-python3 scripts/wb_checkin.py
-
-# macOS 调试模式（保存各阶段截图到 /tmp/wb_checkin_debug/）
-python3 scripts/wb_checkin.py --debug
-
-# macOS dry-run（只检测按钮位置，不执行点击）
+mkdir -p ~/.workbuddy/scripts
 python3 scripts/wb_checkin.py --dry-run
 ```
 
-macOS 日志输出到 `~/.workbuddy/scripts/checkin.log`；Windows 日志位置见下文。
+试运行跳过鼠标点击，也跳过打开头像菜单和动态定位。它仍会启动或激活应用、截屏、写日志，并尝试移开和复原 Obsidian 置顶便签。若当前没有显示签到卡片，试运行可能找不到按钮。
+
+正式领取时执行 `python3 scripts/wb_checkin.py`。日志写入 `~/.workbuddy/scripts/checkin.log`。出现「今日已领」可确认界面状态。仅「立即领取」消失时脚本也会返回 0，需另核实结果。试运行返回 0 不代表已领取。
+
+> **排障时用 `python3 scripts/wb_checkin.py --dry-run --debug`。** 单用 `--debug` 会实际点击。截图可能含其他窗口的内容，请勿公开。遇到异常页面、套餐或支付提示时停止，不要按旧坐标重试。详见 [macOS 排障](references/macos.md)。
 
 ## 权限设置
 
@@ -30,8 +25,8 @@ macOS 日志输出到 `~/.workbuddy/scripts/checkin.log`；Windows 日志位置�
 
 | 权限 | 路径 | 用途 |
 |------|------|------|
-| 辅助功能 | 系统设置 → 隐私与安全性 → 辅助功能 | System Events 获取窗口位置 + CGEvent 鼠标点击 |
-| 屏幕录制 | 系统设置 → 隐私与安全性 → 屏幕录制 | screencapture 截取 WorkBuddy 窗口 |
+| 辅助功能 | 系统设置 → 隐私与安全性 → 辅助功能 | CGEvent 模拟点击、临时移动置顶便签 |
+| 屏幕录制 | 系统设置 → 隐私与安全性 → 屏幕录制 | screencapture 截取屏幕后裁剪窗口 |
 
 将运行脚本的程序（Terminal / iTerm / WorkBuddy）添加到列表并开启。
 
@@ -43,7 +38,12 @@ macOS 日志输出到 `~/.workbuddy/scripts/checkin.log`；Windows 日志位置�
 
 ### macOS（launchd）
 
+以下是首次配置每日 09:00 的示例。已有任务请沿用原时间和启动方式，勿覆盖同名配置。请先将示例中的解释器和脚本替换为本机绝对路径，确保该解释器能导入 Pillow、日志目录存在并已授权。
+
 ```bash
+mkdir -p ~/Library/LaunchAgents
+(
+set -C
 cat > ~/Library/LaunchAgents/com.workbuddy.checkin.plist << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -53,9 +53,8 @@ cat > ~/Library/LaunchAgents/com.workbuddy.checkin.plist << 'EOF'
     <string>com.workbuddy.checkin</string>
     <key>ProgramArguments</key>
     <array>
-        <string>osascript</string>
-        <string>-e</string>
-        <string>do shell script "python3 ~/.workbuddy/scripts/wb_checkin.py"</string>
+        <string>/absolute/path/to/python3</string>
+        <string>/absolute/path/to/workbuddy-checkin/scripts/wb_checkin.py</string>
     </array>
     <key>StartCalendarInterval</key>
     <dict>
@@ -67,7 +66,7 @@ cat > ~/Library/LaunchAgents/com.workbuddy.checkin.plist << 'EOF'
 </dict>
 </plist>
 EOF
-launchctl load ~/Library/LaunchAgents/com.workbuddy.checkin.plist
+) && launchctl load ~/Library/LaunchAgents/com.workbuddy.checkin.plist
 ```
 
 ## Windows 新版（2026-09-16）
@@ -106,77 +105,13 @@ Windows 使用 `comtypes` 直连 UIAutomationCore，以 `fuel-expanded-claim` �
 - `windows/workbuddy-desktop-checkin/`：Windows Skill、六个 Python 模块和 UI 地图。
 - `tests/test_windows.py`：无需 Windows 桌面的回归测试。
 
-## 技术细节
+## macOS 签到识别（v3.9）
 
-### macOS 坐标体系
+脚本通过 CoreGraphics 取得窗口位置，用 Pillow 分析截图，通过 CGEvent 点击。进入头像菜单后，以「升级套餐」为视觉参照，动态查找下方的「Buddy加油站」菜单行。定位失败仍有比例坐标回退。
 
-| 坐标系 | 使用者 | 单位 |
-|--------|--------|------|
-| Points（逻辑坐标） | System Events 窗口位置、CGEvent 点击 | 1x |
-| Pixels（物理像素） | screencapture 截图 | Retina 2x |
-
-转换：`screen_point = window_origin + pixel_offset / scale_factor`
-
-缩放因子在运行时通过比较 `CGDisplayBounds`（points）和 `screencapture` 尺寸（pixels）自动检测。
-
-### macOS 按钮检测算法
-
-新版（v5.3+）卡片为浅色背景，两种按钮状态**互斥检测**：
-
-| 状态 | 函数 | 判据 | 视觉 |
-|------|------|------|------|
-| 未签到 | `find_dark_button` | 深色连通区域（grayscale < 55），长宽比 1.5-12，位于搜索区左下 | 深色「立即领取」按钮 |
-| 已签到 | `find_claimed_button` | 灰色连通区域（grayscale 70-240），长宽比 1.5-10，**实心度 density ≥ 0.5**（v3.6） | 灰色「今日已领」按钮 |
-
-> ⚠️ **v3.6 判定权威**：**先跑 `find_dark_button`**。深色「立即领取」存在 ⇔ 未签到 → 必须点击。
-> 仅当它不存在时，才用 `find_claimed_button` 判"今日已签"。
-> 原因：5.5.x 卡片里常驻一个白底灰描边的「认证领积分」按钮，其边框 density≈0.04 曾被
-> `find_claimed_button` 误判为"实心灰今日已领"，导致脚本每次直接返回"已签到"而**从不点击**。
-
-单个函数内部流程：
-
-1. 裁剪 WorkBuddy 窗口左下角搜索区域（`CARD_SEARCH = (0.02, 0.35, 0.72, 0.95)`）
-2. 灰度化，构建二值掩码
-3. BFS 连通区域分析（8-邻域），找到独立区域
-4. 按位置偏左下（55-60%）、上下文（25%）、形状（20%）打分
-5. 返回得分最高的区域作为目标按钮
-
-### v3.5 入口路径：侧边栏导航（WorkBuddy 5.5.x）
-
-签到入口从"右上角头像"迁到侧边栏：
-
-```
-展开侧边栏（若隐藏）→ 左下角头像 → 头像菜单首项区 "Buddy加油站" → 底部签到卡片
-```
-
-> ⚠️ **v3.7 坐标注意**：WorkBuddy 5.5.6 起头像菜单增至「体验版 / 积分余额 / Buddy加油站 /
-> 主邀约 / 成长计划 / 设置 / …」，"Buddy加油站" 下移至 `MENU_BUDDY_RATIO = (0.088, 0.385)`
-> （旧值 0.339 会点中"积分余额"，打开设置面板，签到卡片不出现）。
-> 若再次连续失败且日志报"导航后仍未找到签到入口"，多半是菜单又变了：跑
-> `bash ~/.workbuddy/scripts/wb_checkin.sh --debug`，看 `p1`/`03_after_nav` 截图重测菜单项 ratio。
-
-- 坐标：`SIDEBAR_TOGGLE_RATIO=(0.075,0.034)`、`AVATAR_RATIO=(0.041,0.950)`、`MENU_BUDDY_RATIO=(0.088,0.339)`。
-- ⚠️ 点"Buddy加油站"必须用 `cg_click_nomove()`：Electron 头像下拉菜单"锚定型"，`cg_click` 会先移光标离开头像 → 菜单即关 → 点击落到下层项（曾误触"定时任务"页）。
-
-### v3.4 关键行为：先验证再弹窗
-
-v5.4.x 起 WorkBuddy 点击「立即领取」后**直接领取、无确认弹窗**。因此 v3.4 把
-验证提到弹窗处理之前：
-
-```
-先 find_dark_button（深色「立即领取」）           ← v3.6：深色按钮优先
-   ├─ 存在 → 点击「立即领取」
-   │            ↓ 等待 2.5s + 重新截屏
-   │         检出「今日已领」? → 成功
-   │         否则「立即领取」已消失? → 成功（弱信号）
-   │         否则 → WARNING + 返回 False
-   └─ 不存在 → find_claimed_button 检出「今日已领」? → 今日已签到
-```
-
-旧版（≤ v3.3）只看窗口像素差异 > 1% 就去找"弹窗按钮"，而
-`ensure_running` / `activate_app` 造成的 2%+ 全局差异会触发假阳性，
-导致在主界面点错位置——日志报"签到流程完成"但实际未签到。
-v3.4 起只有**在界面上真的检出「今日已领」**才算成功。
+- 深色候选按钮的中心以窗口左上角为原点，横向比例须 ≤ 0.28，纵向比例须 ≥ 0.84。越界立即中止，避免误点套餐协议按钮。
+- 无深色候选时先查实心灰色「今日已领」，排除描边的认证按钮。两者都未识别时，旧版卡片还有独立的回退路径，不受上述按钮位置检查保护。
+- 点击后重新截屏检查已领状态。程序不会仅凭全屏像素变化寻找确认弹窗。
 
 ### 两平台对比
 
@@ -185,7 +120,7 @@ v3.4 起只有**在界面上真的检出「今日已领」**才算成功。
 | UI 自动化 | 截屏分析 + CGEvent | comtypes UIAutomationCore |
 | 按钮定位 | 颜色+形状+位置图像分析 | 控件 ID + 精确文案 + 区域过滤 |
 | 鼠标点击 | ctypes → CoreGraphics CGEvent | ctypes.windll.user32 |
-| 截图验证 | Pillow 截图对比 | 读取控件属性变化 |
+| 截图验证 | 截图复核按钮状态 | 读取控件属性变化 |
 | 屏幕阅读器标志 | 不需要 | 不修改系统标志 |
 | 依赖 | Pillow | comtypes、pillow |
 
@@ -193,8 +128,10 @@ v3.4 起只有**在界面上真的检出「今日已领」**才算成功。
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
-| v3.7 | 2026-09-16 | **macOS 关键修复**：校准 WorkBuddy 5.5.6 头像菜单坐标——菜单重构后 "Buddy加油站" 从 `MENU_BUDDY_RATIO` 0.339 下移至 0.385，旧坐标点中的是"积分余额"（打开设置→套餐与积分面板），签到卡片永不出现，导致 09-12~09-16 连续报"导航后仍未找到签到入口"。另整合 Windows 便携包、comtypes UIA、计划任务、日志与测绘工具；修正状态过滤、JSON 输出、UTF-8 子进程输出、64 位桌面句柄与 XML 路径转义。 |
-| v3.6 | 2026-09-11 | **关键修复**：`find_claimed_button` 误报「今日已领」。5.5.x 卡片常驻「认证领积分」白底灰描边按钮（density≈0.04）被灰度连通域当成实心灰按钮，导致脚本每次直接返回"已签到"而从不点击。修复：① 加实心度门槛 `density >= 0.5`；② 判定权威改为"深色「立即领取」按钮优先"（存在即未签到）；③ 点击后验证补"按钮消失"弱信号 |
+| v3.9 | 2026-12-12 | 临时移开遮挡卡片的 Obsidian 便签并尝试复原，调整深色按钮中心位置检查。 |
+| v3.8 | 2026-10-09 | 动态定位菜单行，增加支付页误点防护，处理版本更新提示。 |
+| v3.7 | 2026-09-16 | 适配当时的头像菜单布局，旧固定坐标已停用。整合 Windows 便携包、UIA、计划任务、日志与测绘工具，修正状态过滤、JSON、UTF-8、桌面句柄及 XML 转义。 |
+| v3.6 | 2026-09-11 | 优先检测深色候选，增加已领按钮的实心度要求，区分按钮消失的弱信号。 |
 | v3.5 | 2026-09-10 | 适配 WorkBuddy 5.5.x：签到入口改「侧边栏 → 头像 → Buddy加油站」；新增 `cg_click_nomove()` 解决 Electron 下拉菜单"光标离开锚点即关闭"；新增 `is_sidebar_open()` 判侧边栏状态 |
 | v3.4 | 2026-09-02 | **关键修复**：主流程改「先验证再弹窗」。适配 v5.4.x「立即领取」直接领取无弹窗；修复 `ensure_running`/`activate_app` 全局差异触发 `find_bright_button` 假阳性导致点错位置、日志报成功但实际未签到的问题；弹窗分支点击后同样二次验证，未检出「今日已领」报 WARNING 并返回 False |
 | v3.3 | 2026-09-01 | 头像坐标改右上角 `(0.91, 0.04)`（旧左下角会点中"新版本就绪"横幅）；移除"亮色按钮质心"随机点击回退，改为安全 abort；配合 `wb_checkin.sh` wrapper 隔离解释器依赖 |
